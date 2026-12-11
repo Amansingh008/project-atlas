@@ -14,14 +14,45 @@
  *   node candidate/black-box/store.js --export             # (re)write HANDOVER.md from the data
  */
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+// Runs in BOTH Node (CLI, validator) and the browser dashboard (apps/dashboard imports this file).
+// Node-only modules are loaded lazily through a variable specifier so the browser bundle never sees them.
+const IS_NODE = typeof window === 'undefined' && typeof process !== 'undefined' && !!(process.versions && process.versions.node);
+const nodeImport = (name) => import(/* @vite-ignore */ name);
 
-const DIR = path.dirname(fileURLToPath(import.meta.url));
-const HANDOVER = path.join(DIR, 'handover.json');
-const JOURNAL = path.join(DIR, 'journal.jsonl');
-const EXPORT_MD = path.join(DIR, 'HANDOVER.md');
+const fileUrl = (name) => new URL(`./${name}`, import.meta.url);
+
+async function readText(name) {
+  if (IS_NODE) {
+    const fs = await nodeImport('node:fs');
+    const { fileURLToPath } = await nodeImport('node:url');
+    const p = fileURLToPath(fileUrl(name));
+    return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : null;
+  }
+  try {
+    const res = await fetch(fileUrl(name));
+    if (!res.ok) return null;
+    const text = await res.text();
+    // Dev servers answer unknown paths with their HTML page (status 200): treat that as "file missing".
+    return /^\s*</.test(text) ? null : text;
+  } catch {
+    return null;
+  }
+}
+
+async function appendText(name, text) {
+  if (!IS_NODE) throw new Error('saveEntry is only available from Node (CLI). The dashboard is read-only.');
+  const fs = await nodeImport('node:fs');
+  const { fileURLToPath } = await nodeImport('node:url');
+  fs.appendFileSync(fileURLToPath(fileUrl(name)), text);
+}
+
+async function writeText(name, text) {
+  const fs = await nodeImport('node:fs');
+  const { fileURLToPath } = await nodeImport('node:url');
+  const p = fileURLToPath(fileUrl(name));
+  fs.writeFileSync(p, text);
+  return p;
+}
 
 export const BLACK_BOX_STATUS = {
   implemented: true,
@@ -30,28 +61,30 @@ export const BLACK_BOX_STATUS = {
 
 const VALID_STATUS = ['verified', 'outdated', 'false', 'misdiagnosed', 'partially-true', 'superseded', 'open'];
 
-function load() {
-  return JSON.parse(fs.readFileSync(HANDOVER, 'utf8'));
+async function load() {
+  const text = await readText('handover.json');
+  if (!text) throw new Error('handover.json not found next to store.js');
+  return JSON.parse(text);
 }
 
-function loadJournal() {
-  if (!fs.existsSync(JOURNAL)) return [];
-  return fs
-    .readFileSync(JOURNAL, 'utf8')
+async function loadJournal() {
+  const text = await readText('journal.jsonl');
+  if (!text) return [];
+  return text
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 }
 
 /** All entries as one flat list: { kind, id, status, text, evidence }. */
-function allEntries() {
-  const h = load();
+async function allEntries() {
+  const h = await load();
   const out = [];
   for (const f of h.verifiedFacts) out.push({ kind: 'fact', id: f.id, status: 'verified', topic: f.topic, text: f.fact, evidence: f.evidence });
   for (const c of h.debunkedClaims) out.push({ kind: 'claim', id: c.id, status: c.status, text: `CLAIM: ${c.claim} | TRUTH: ${c.truth}`, source: c.source, evidence: c.evidence });
   for (const w of h.workcellChanges) out.push({ kind: 'change', id: w.ref, status: 'verified', text: w.change, evidence: [w.ref] });
   for (const q of h.openQuestionsResolved) out.push({ kind: 'resolved', id: q.ref, status: 'verified', text: q.answer, evidence: [q.ref] });
-  for (const j of loadJournal()) out.push({ kind: 'journal', ...j });
+  for (const j of await loadJournal()) out.push({ kind: 'journal', ...j });
   return out;
 }
 
@@ -64,26 +97,26 @@ export async function saveEntry(entry = {}) {
     return { ok: false, message: 'A verified entry needs at least one citation in evidence[] (shift record or source file).' };
   }
   const record = {
-    id: entry.id || `J-${String(loadJournal().length + 1).padStart(3, '0')}`,
+    id: entry.id || `J-${String((await loadJournal()).length + 1).padStart(3, '0')}`,
     status,
     text: entry.text,
     evidence: entry.evidence || [],
     author: entry.author || 'unknown',
     savedAt: new Date().toISOString(),
   };
-  fs.appendFileSync(JOURNAL, `${JSON.stringify(record)}\n`);
+  await appendText('journal.jsonl', `${JSON.stringify(record)}\n`);
   return { ok: true, entry: record };
 }
 
 export async function listEntries() {
-  const entries = allEntries();
+  const entries = await allEntries();
   return { ok: true, implemented: true, count: entries.length, entries };
 }
 
 /** Query by free text (q), status, kind or topic. */
 export async function queryEntries(query = {}) {
   const q = (query.q || query.text || '').toLowerCase();
-  const entries = allEntries().filter((e) => {
+  const entries = (await allEntries()).filter((e) => {
     if (query.status && e.status !== query.status) return false;
     if (query.kind && e.kind !== query.kind) return false;
     if (query.topic && e.topic !== query.topic) return false;
@@ -95,8 +128,8 @@ export async function queryEntries(query = {}) {
 
 /** Concise briefing for a fresh AI chat / teammate. Also written to HANDOVER.md. */
 export async function exportHandover() {
-  const h = load();
-  const journal = loadJournal();
+  const h = await load();
+  const journal = await loadJournal();
   const lines = [];
   lines.push(`# ATLAS-6R Shift Handover — ${h.workcell} (updated ${h.updatedAt})`, '');
   lines.push('> Generated from `candidate/black-box/handover.json` by `store.js --export`. Edit the JSON, not this file.', '');
@@ -126,8 +159,11 @@ export async function exportHandover() {
 }
 
 // ------------------------------------------------------------------ CLI
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
+async function cliMain() {
+  const { fileURLToPath } = await nodeImport('node:url');
+  const path = await nodeImport('node:path');
+  if (path.resolve(process.argv[1]) !== fileURLToPath(import.meta.url)) return; // imported, not run directly
+
   const args = process.argv.slice(2);
   const get = (flag) => {
     const i = args.indexOf(flag);
@@ -146,8 +182,8 @@ if (isMain) {
     console.log((await exportHandover()).summary);
   } else if (args.includes('--export')) {
     const r = await exportHandover();
-    fs.writeFileSync(EXPORT_MD, r.summary);
-    console.log(`Wrote ${path.relative(process.cwd(), EXPORT_MD)} (${r.verifiedCount} verified, ${r.debunkedCount} debunked, ${r.journalCount} journal).`);
+    const written = await writeText('HANDOVER.md', r.summary);
+    console.log(`Wrote ${written} (${r.verifiedCount} verified, ${r.debunkedCount} debunked, ${r.journalCount} journal).`);
   } else if (args.includes('--debunked')) {
     print((await queryEntries({ kind: 'claim' })).entries);
   } else if (get('--query') !== undefined) {
@@ -160,3 +196,5 @@ if (isMain) {
     console.log('Usage: node candidate/black-box/store.js --summary | --query <text> | --debunked | --export | --add "<text>" --status <status> --cite <ref>');
   }
 }
+
+if (IS_NODE && process.argv[1]) cliMain();
