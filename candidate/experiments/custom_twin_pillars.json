@@ -1,0 +1,119 @@
+{
+  "id": "custom_twin_pillars",
+  "name": "Custom \u2014 Twin Tall Pillars With Narrow Gap",
+  "level": 1,
+  "description": "Two 0.9 m columns either side of the direct route leave only a narrow gap; module rotated 40 deg.",
+  "workspace": {
+    "xMin": -0.75,
+    "xMax": 0.85,
+    "yMin": -0.8,
+    "yMax": 0.8,
+    "zMin": 0.0,
+    "zMax": 1.15
+  },
+  "initialJoints": [
+    0,
+    0,
+    0,
+    0,
+    1.5707963267948966,
+    0
+  ],
+  "platforms": [
+    {
+      "id": "source_station",
+      "label": "Source Station A",
+      "role": "source",
+      "position": [
+        0.48,
+        -0.32,
+        0.02
+      ],
+      "size": [
+        0.18,
+        0.18,
+        0.04
+      ],
+      "yaw": 0
+    },
+    {
+      "id": "destination_station",
+      "label": "Processing Station B (Shifted)",
+      "role": "destination",
+      "position": [
+        0.46,
+        0.36,
+        0.02
+      ],
+      "size": [
+        0.18,
+        0.18,
+        0.04
+      ],
+      "yaw": 0
+    }
+  ],
+  "objects": [
+    {
+      "id": "EM-01",
+      "name": "Energy Module 01",
+      "position": [
+        0.48,
+        -0.32,
+        0.08
+      ],
+      "yaw": 0.7,
+      "size": [
+        0.07,
+        0.07,
+        0.08
+      ]
+    }
+  ],
+  "destination": {
+    "id": "destination_station",
+    "targetObjectId": "EM-01",
+    "position": [
+      0.46,
+      0.36,
+      0.08
+    ],
+    "surfaceZ": 0.04,
+    "tolerance": 0.025,
+    "zTolerance": 0.012,
+    "yawTolerance": null
+  },
+  "obstacles": [
+    {
+      "id": "pillar_left",
+      "type": "cylinder",
+      "position": [
+        0.5,
+        0.1,
+        0.45
+      ],
+      "radius": 0.06,
+      "height": 0.9
+    },
+    {
+      "id": "pillar_right",
+      "type": "cylinder",
+      "position": [
+        0.5,
+        -0.1,
+        0.45
+      ],
+      "radius": 0.06,
+      "height": 0.9
+    }
+  ],
+  "sensorNoise": {
+    "enabled": false,
+    "maxPositionError": 0,
+    "maxYawError": 0
+  },
+  "faultInjection": {
+    "enabled": false,
+    "gripperSlipAttempts": 0
+  }
+}
