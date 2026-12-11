@@ -16,7 +16,10 @@
  * executed with moveJoints cannot collide. Deterministic: no randomness, fixed order.
  */
 
-import { jointTime, ikFree, segmentFree } from './motion.js';
+import { jointTime, ikTopDown, segmentFree, poseFree } from './motion.js';
+
+// Edge cost: true move duration if the caller supplies a duration model, else a velocity-only estimate.
+const defaultCost = (a, b) => jointTime(a, b) + MOVE_OVERHEAD;
 
 const DEFAULT_LATTICE = {
   radii: [0.2, 0.28, 0.36, 0.44, 0.52, 0.6, 0.68, 0.76],
@@ -24,7 +27,9 @@ const DEFAULT_LATTICE = {
   heights: [0.14, 0.22, 0.3, 0.4, 0.5, 0.6, 0.7, 0.82, 0.95],
 };
 
-const MOVE_OVERHEAD = 0.15; // s per move command (from API docs) — favours fewer waypoints
+const MOVE_OVERHEAD = 0.15;
+const CONNECT_RADIUS = 0.22; // m: start connects only to lattice nodes this close (short sweeps)
+const GOAL_CONNECT_RADIUS = 0.55; // m: goal hops are tried only from nodes this close (long sweeps are the expensive checks)
 
 class MinHeap {
   constructor() { this.items = []; }
@@ -83,6 +88,11 @@ function planWithMargin(tools, startQ, goalQ, yaw, margin, options) {
     return segmentFree(tools, a, b, margin);
   };
 
+  // 0. If the start or goal pose itself sits inside this margin, no path can satisfy it: skip the search.
+  if (margin > 0 && (!poseFree(tools, startQ, margin) || !poseFree(tools, goalQ, margin))) {
+    return { ok: false, path: [], stats, message: `Start/goal pose closer than ${margin} m to an obstacle.` };
+  }
+
   // 1. Direct move.
   if (free(startQ, goalQ)) {
     return { ok: true, path: [goalQ], stats: { ...stats, method: 'direct' } };
@@ -107,11 +117,20 @@ function planWithMargin(tools, startQ, goalQ, yaw, margin, options) {
       const dth = wrapPi(th - startQ[0]);
       const seed = [startQ[0] + dth, startQ[1], startQ[2], startQ[3], startQ[4], startQ[5] + dth];
       stats.ikCalls++;
-      const { q } = ikFree(tools, p, yaw, seed, margin); // tries every IK branch, keeps a collision-free one
+      // Plain seeded IK (consistent arm branch). No static check here: the lazy swept edge check
+      // into this node covers its endpoint, so blocked nodes are rejected only if A* ever reaches them.
+      const q = ikTopDown(tools, p, yaw, seed);
       if (q) node = { q, p };
     }
     nodeCache.set(key, node);
     return node;
+  };
+
+  // Cartesian distance from a lattice index to a point.
+  const nodePos = ([ir, ia, iz], pt) => {
+    const th = (ia * lat.angleStepDeg * Math.PI) / 180;
+    const r = lat.radii[ir];
+    return Math.hypot(r * Math.cos(th) - pt[0], r * Math.sin(th) - pt[1], lat.heights[iz] - pt[2]);
   };
 
   const neighbours = (ir, ia, iz) => {
@@ -139,50 +158,60 @@ function planWithMargin(tools, startQ, goalQ, yaw, margin, options) {
         const th = (ia * lat.angleStepDeg * Math.PI) / 180;
         // Cheap Cartesian pre-filter before any IK.
         const sp = options.startTcp;
-        if (sp) {
-          const d = Math.hypot(r * Math.cos(th) - sp[0], r * Math.sin(th) - sp[1], lat.heights[iz] - sp[2]);
-          if (d > 0.22) continue;
-        }
+        if (sp && nodePos([ir, ia, iz], sp) > CONNECT_RADIUS) continue;
         entry.push([ir, ia, iz]);
       }
     }
   }
+
+  const goalTcp = options.goalTcp || null;
 
   const open = new MinHeap();
   const best = new Map(); // key -> g
   const parent = new Map(); // key -> parent key
   const qOf = new Map([['start', startQ]]);
   let seq = 0;
-  const h = (q) => jointTime(q, goalQ);
+  const cost = options.cost || defaultCost;
+  // Heuristic: one straight move to the goal (admissible). heuristicWeight > 1 = weighted A*:
+  // far fewer expansions, path cost at most `weight` x optimal (shortcutting then recovers most of it).
+  const w = options.heuristicWeight || 1;
+  const h = (q) => w * (cost(q, goalQ) - (options.cost ? 0 : MOVE_OVERHEAD));
 
+  // Lazy A*: edges are queued with their estimated cost and swept-checked only when popped.
+  // Most queued edges are never popped, so most collision checks are never paid for.
   for (const [ir, ia, iz] of entry) {
     const node = nodeJoints(ir, ia, iz);
     if (!node) continue;
-    if (!free(startQ, node.q)) continue;
     const key = `${ir},${ia},${iz}`;
-    const g = jointTime(startQ, node.q) + MOVE_OVERHEAD;
+    const g = cost(startQ, node.q);
     if (g < (best.get(key) ?? Infinity)) {
       best.set(key, g);
-      parent.set(key, 'start');
-      qOf.set(key, node.q);
-      open.push({ key, idx: [ir, ia, iz], g, f: g + h(node.q), seq: seq++ });
+      open.push({ key, idx: [ir, ia, iz], q: node.q, parentKey: 'start', parentQ: startQ, g, f: g + h(node.q), seq: seq++ });
     }
   }
 
-  const maxExpansions = options.maxExpansions || 4000;
+  const maxExpansions = options.maxExpansions || 1500;
   let goalParent = null;
   const closed = new Set();
   while (open.size > 0 && stats.expanded < maxExpansions) {
     const cur = open.pop();
     if (closed.has(cur.key)) continue;
+    if (!free(cur.parentQ, cur.q)) continue; // deferred edge check; another parent may still reach this node
     closed.add(cur.key);
+    parent.set(cur.key, cur.parentKey);
+    qOf.set(cur.key, cur.q);
     stats.expanded++;
-    const curQ = qOf.get(cur.key);
 
-    // Try to reach the goal directly from here.
-    if (free(curQ, goalQ)) {
-      goalParent = cur.key;
+    if (cur.key === 'goal') {
+      goalParent = cur.parentKey;
       break;
+    }
+
+    // Goal connection: only from lattice nodes near the goal (bounded sweep length), queued lazily
+    // like any other edge. Longer hops are recovered afterwards by shortcutting.
+    if (!goalTcp || nodePos(cur.idx, goalTcp) <= (options.goalConnectRadius ?? GOAL_CONNECT_RADIUS)) {
+      const g = cur.g + cost(cur.q, goalQ);
+      open.push({ key: 'goal', idx: null, q: goalQ, parentKey: cur.key, parentQ: cur.q, g, f: g, seq: seq++ });
     }
 
     for (const idx of neighbours(...cur.idx)) {
@@ -190,13 +219,10 @@ function planWithMargin(tools, startQ, goalQ, yaw, margin, options) {
       if (closed.has(key)) continue;
       const node = nodeJoints(...idx);
       if (!node) continue;
-      const g = cur.g + jointTime(curQ, node.q) + MOVE_OVERHEAD;
+      const g = cur.g + cost(cur.q, node.q);
       if (g >= (best.get(key) ?? Infinity)) continue;
-      if (!free(curQ, node.q)) continue; // lazy edge check
       best.set(key, g);
-      parent.set(key, cur.key);
-      qOf.set(key, node.q);
-      open.push({ key, idx, g, f: g + h(node.q), seq: seq++ });
+      open.push({ key, idx, q: node.q, parentKey: cur.key, parentQ: cur.q, g, f: g + h(node.q), seq: seq++ });
     }
   }
 

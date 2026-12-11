@@ -71,3 +71,26 @@ export function wrapPeriod(angle, period) {
   if (a <= -period / 2) a += period;
   return a;
 }
+
+/**
+ * Exact move-time model, built from the robot spec at runtime (getRobotSpec), mirroring the
+ * simulator's synchronized trapezoidal profile: per joint, triangular if the move is short,
+ * trapezoidal otherwise; slowest joint wins; plus fixed per-command overhead.
+ * Used as the planner's cost so "fewer, well-shaped moves" is rewarded the way the clock does.
+ */
+export function makeDurationModel(spec) {
+  const joints = spec.joints;
+  const overhead = spec.timing.moveCommandOverhead;
+  return (qA, qB, speedScale = 1.0, withOverhead = true) => {
+    let t = 0;
+    for (let i = 0; i < joints.length; i++) {
+      const dq = Math.abs(qB[i] - qA[i]);
+      if (dq < 1e-9) continue;
+      const v = joints[i].maxVelocity * speedScale;
+      const a = joints[i].maxAcceleration * speedScale;
+      const ti = dq <= (v * v) / a ? 2 * Math.sqrt(dq / a) : dq / v + v / a;
+      if (ti > t) t = ti;
+    }
+    return t + (withOverhead ? overhead : 0);
+  };
+}
