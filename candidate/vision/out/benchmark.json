@@ -1,0 +1,46 @@
+[
+  {
+    "name": "A 640x480 synthetic (600 frames)",
+    "frames": 600,
+    "avg_ms": 1.665,
+    "p95_ms": 2.175,
+    "max_ms": 3.053,
+    "fps_avg": 600.6,
+    "fps_p95": 459.8,
+    "tracking_frames": 586,
+    "vlm_calls": 2
+  },
+  {
+    "name": "B 1280x720 -> 640 working (300 frames)",
+    "frames": 300,
+    "avg_ms": 1.79,
+    "p95_ms": 2.047,
+    "max_ms": 3.193,
+    "fps_avg": 558.6,
+    "fps_p95": 488.4,
+    "tracking_frames": 288,
+    "vlm_calls": 2
+  },
+  {
+    "name": "C 640x480, VLM 1500 ms, keyframe 1 s",
+    "frames": 300,
+    "avg_ms": 1.666,
+    "p95_ms": 1.863,
+    "max_ms": 3.792,
+    "fps_avg": 600.4,
+    "fps_p95": 536.8,
+    "tracking_frames": 292,
+    "vlm_calls": 2
+  },
+  {
+    "name": "D astronaut_pan.mp4",
+    "frames": 200,
+    "avg_ms": 11.437,
+    "p95_ms": 15.878,
+    "max_ms": 22.088,
+    "fps_avg": 87.4,
+    "fps_p95": 63.0,
+    "tracking_frames": 178,
+    "vlm_calls": 3
+  }
+]

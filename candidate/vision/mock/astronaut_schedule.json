@@ -1,0 +1,5 @@
+[
+  {"from": 0, "to": 99, "found": true, "use_local_color": true, "label": "orange spacesuit"},
+  {"from": 100, "to": 139, "found": false, "bbox": null, "confidence": 0.0, "label": ""},
+  {"from": 140, "to": 100000, "found": true, "use_local_color": true, "label": "orange spacesuit"}
+]

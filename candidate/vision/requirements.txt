@@ -1,0 +1,4 @@
+opencv-python>=4.8
+numpy>=1.24
+# optional — only to regenerate samples/astronaut_pan.mp4 (already included):
+# scikit-image>=0.21
